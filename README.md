@@ -25,6 +25,7 @@
 | 实时识别（WebSocket） | `wss://{host}/asr/v3?voice_id=<voice_id>` |
 | 一句话识别 | `POST https://{host}/v3/transcribe` |
 | 录音文件识别 | `POST https://{host}/v3/create_transcription` |
+| 录音文件识别极速版（同步） | `POST https://{host}/v3/flash_transcribe` |
 | 任务查询 | `POST https://{host}/v3/describe_transcription` |
 
 `{host}` 国内站为 `asr.cloud-rtc.com`，国际站为 `asr-intl.cloud-rtc.com`（`credential.setSite(SITE_INTL)`）。
@@ -78,13 +79,15 @@ WebSocket 建连后 **3 秒内**发送首帧 JSON：
 | `usersig` | string | 是 | TRTC 签名，identifier = 本次请求的 `request_id`（SDK 按该值签发） |
 | `request_id` | string | 是 | 单次请求 ID，SDK 每次请求自动生成 uuid；响应原样回显、`callback_url` 回调也会带回，是离线对账与排障的钥匙（SDK 不支持自定义） |
 
-HTTP POST body 为对称的 `{"auth":{...},"params":{...}}`，响应扁平化（无 `Response` 外壳）：
+HTTP POST body 为对称的 `{"auth":{...},"params":{...}}`（适用于 `/v3/transcribe`、`/v3/create_transcription`、`/v3/describe_transcription`），响应扁平化（无 `Response` 外壳）：
 
 ```json
 {"code": 0, "message": "success", "request_id": "req-uuid", "result": "识别文本", "audio_duration": 1234}
 ```
 
-> **注意**：v3 离线鉴权失败是 HTTP 200 + `{"code":4002}`，判断结果请以 body 的 `code` 为准（SDK 已处理，`code != 0` 会抛出携带该 code 的 `ASRError`）。
+> **录音文件识别极速版（`/v3/flash_transcribe`）例外**：极速版单次请求可上传最大 100MB 音频，为避免服务端读完大 body 才鉴权并防止签名暴露在 URL 中，极速版将鉴权放在 **HTTP Header**（`X-TRTC-SdkAppId`、`X-TRTC-UserSig`），`request_id` 放在 URL query（`?request_id=...`），body 仅保留 `{"params":{...}}`（**不含 `auth` 块**）。签名算法不变，`X-TRTC-UserSig` 的 identifier 仍是该 `request_id`，详见下方[录音文件识别极速版](#录音文件识别极速版-v3flash_transcribe)。
+
+> **注意**：v3 离线鉴权失败（含极速版）都是 **HTTP 200 + `{"code":4002}`**，判断结果请一律以 body 的 `code` 为准（SDK 已处理，`code != 0` 会抛出携带该 code 的 `ASRError`）。
 
 ### 在线交互流程（建联 → 鉴权 → 识别）
 
@@ -318,6 +321,31 @@ sequenceDiagram
 | `silence_time` | int | 句前静音（ms） |
 | `language` / `language_b47` | string | 该句识别语言 |
 
+### 录音文件识别极速版 /v3/flash_transcribe
+
+同步识别，一次请求返回全量结果，无任务、轮询或回调；限制 **100MB / 2 小时**，更长音频使用异步 `v3.FileRecognizer`。使用 `new v3.FlashRecognizer(credential)`：`data` 传原始 `Buffer`（**不要手动 base64**，SDK 内部编码并自动填 `source_type=1` / `data` / `data_len`）或 `url` 传 HTTP(S) 地址（`source_type=0`），二者恰好一个。
+
+鉴权走 **HTTP Header**（`X-TRTC-SdkAppId`、`X-TRTC-UserSig`，仅 `request_id` 在 URL query，query 不得携带任何业务参数），请求体为 `application/json; charset=utf-8` 的 `{"params":{...}}`（**不含 `auth` 块**，除 `data` 外参数上限 **256KB**）。
+
+```ts
+const result = await new v3.FlashRecognizer(credential).recognize({
+  engine_model_type: "bigmodel",
+  voice_format: "wav",
+  data: audio, // 原始 Buffer，SDK 内部 base64 编码
+  word_info: 1,
+  language: "zh",
+  // 可选：声纹认人模式 3（voiceprint_ids 与 speaker_roles 至少传其一）
+  // speaker_diarization: v3.SPEAKER_DIARIZATION_VOICEPRINT,
+  // speaker_roles: [{ role_name: "teacher", audio_url: "https://example.com/teacher.wav" }],
+});
+// URL 便捷调用：
+// const result = await new v3.FlashRecognizer(credential).recognizeURL("https://example.com/audio.wav", "wav", "bigmodel");
+```
+
+参数与 wire 名一致：`engine_model_type`（必填，≤64 字节）、`voice_format`（必填，`wav`/`pcm`/`mp3`/`m4a`/`aac`/`ogg-opus`/`silk`/`amr`/`speex`）、`first_channel_only`（默认 1，`undefined` 未设置，显式 `0` 分声道，不能与说话人分离同开）、`speaker_diarization`（`0` 关 / `1` 匿名聚类 / `3` 声纹认人）、`speaker_number`（说话人数量提示，`0` 自动检测，非 0 需开启分离 `1` 或 `3`）、`voiceprint_ids`（仅模式 `3`，最多 1000 条）、`speaker_roles`（`SpeakerRole[]`，仅模式 `3`，最多 1000 条；模式 `3` 须至少提供 `voiceprint_ids` 或 `speaker_roles` 之一）、`hotword_id`/`hotword_list`（临时表优先，最多 128 条）、`filter_dirty`/`filter_modal`/`filter_punc`（0~2）、`convert_num_mode`（默认 1，`undefined` 未设置，显式 `0` 关闭）、`word_info`（0/1/2）、`language`，以及仅 PCM 可用的 `input_sample_rate=8000` 和 `sample_format=s16le/u8`。
+
+响应 `audio_duration` 和句/词时间戳均为毫秒；`flash_result[]` 按声道含 `channel_id`、`text`、`sentence_list[]`，句子含可选 `speaker_id`（`0` 为合法值）、`speaker_role_name`（模式 3 命中时返回）与 `word_list[]`。默认总超时 **775 秒**（170 秒大音频上传余量 + 605 秒服务端预算），可用 `setTimeout()` 调整。
+
 ### 错误码
 
 | code | 说明 | 常见触发 |
@@ -331,6 +359,8 @@ sequenceDiagram
 | `4008` | 超时 | 在线 15s 未发音频 / 首帧 3s 超时 |
 | `4010` | 未知文本消息 | 首帧 JSON 非法 / `type` 非 `start` |
 | `5000`/`5001`/`5002` | 服务端内部错误 | 无可用机器 / 调度失败，可重试 |
+| `4011` / `4012` | 音频太大 / 为空 | 极速版音频超过 100MB / 没有音频 |
+| `5003` | 识别超时 | 极速版同步识别超过服务端时间预算 |
 
 离线接口的 HTTP 状态码与 `code` 组合：参数错误 `400`、鉴权失败 **`200`**、并发超限 `429`、body 过大 `413`、调度失败 `503`——**一律以 body 的 `code` 为准**。
 
@@ -450,7 +480,7 @@ await recognizer.start(); // 首响应 continue_status=resumed 表示说话人�
 暂未发布到 npm，请从 GitHub 按 tag 安装（安装时自动编译 TypeScript）：
 
 ```bash
-npm install "github:Tencent-RTC/trtc-asr-sdk-nodejs#v2.0.1"
+npm install "github:Tencent-RTC/trtc-asr-sdk-nodejs#v2.1.0"
 ```
 
 **要求**：Node.js >= 16
@@ -622,6 +652,7 @@ main().catch(console.error);
 - **实时语音识别（v3）**：[`examples/v3-realtime-asr.ts`](./examples/v3-realtime-asr.ts)
 - **一句话识别（v3）**：[`examples/v3-sentence-asr.ts`](./examples/v3-sentence-asr.ts)
 - **录音文件识别（v3）**：[`examples/v3-file-asr.ts`](./examples/v3-file-asr.ts)
+- **录音文件识别极速版（v3 同步）**：[`examples/v3-flash-asr.ts`](./examples/v3-flash-asr.ts)
 - **实时语音识别（v2）**：[`examples/realtime-asr.ts`](./examples/realtime-asr.ts)
 - **一句话识别（v2）**：[`examples/sentence-asr.ts`](./examples/sentence-asr.ts)
 - **录音文件识别（v2）**：[`examples/file-asr.ts`](./examples/file-asr.ts)

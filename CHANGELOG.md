@@ -7,6 +7,10 @@
 
 ## [未发布]
 
+### 新增
+
+- v3 新增 `FlashRecognizer`：通过 `POST /v3/flash_transcribe` 同步识别不超过 100MB / 2 小时的本地音频或 HTTP(S) URL，无需任务与轮询；鉴权走 HTTP Header（`X-TRTC-SdkAppId` / `X-TRTC-UserSig`，仅 `request_id` 在 query），以 `application/json` `{"params":{...}}` 提交（本地原始字节由 SDK 内部 base64 编码）；支持声道、说话人分离（匿名聚类 `1` 与声纹认人 `3`，含 `speaker_number` / `voiceprint_ids` / `speaker_roles` 及响应 `speaker_role_name`）、热词、过滤、词级时间戳、PCM 参数及 `convert_num_mode` 显式 `0`，默认总超时 775 秒，并同步中英文文档和示例。
+
 ## [2.0.1] - 2026-11-11
 
 ### 修复

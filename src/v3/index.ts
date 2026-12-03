@@ -36,6 +36,15 @@ export {
   FILE_ENDPOINT,
 } from "./file-recognizer";
 export {
+  FlashRecognizer,
+  FlashTranscribeRequest,
+  FlashTranscribeResponse,
+  FlashChannelResult,
+  FlashSentence,
+  FLASH_ENDPOINT,
+  FLASH_MAX_AUDIO_BYTES,
+} from "./flash-recognizer";
+export {
   newCredential,
   SOURCE_TYPE_URL,
   SOURCE_TYPE_DATA,
